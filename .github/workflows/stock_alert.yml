@@ -27,6 +27,7 @@ jobs:
       - name: Build
         run: cargo build --release
 
+
       - name: Run stock alert
         run: ./target/release/market-pulse
         env:
