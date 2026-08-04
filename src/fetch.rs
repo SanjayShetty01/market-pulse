@@ -1,6 +1,5 @@
 use crate::config::StockConfig;
-use serde::Deserialize;
-use std::time::Duration;
+use yahoo_finance_api as yahoo;
 
 // ---------------------------------------------------------------------------
 // Public result types
@@ -22,68 +21,33 @@ pub struct StockResult {
 }
 
 // ---------------------------------------------------------------------------
-// Yahoo Finance response shapes (private)
-// ---------------------------------------------------------------------------
-
-#[derive(Deserialize, Debug)]
-#[allow(non_snake_case)]
-struct YahooQuoteResult {
-    regularMarketPreviousClose: Option<f64>,
-    regularMarketPrice: Option<f64>,
-    regularMarketDayLow: Option<f64>,
-}
-
-#[derive(Deserialize, Debug)]
-struct YahooQuoteResponse {
-    result: Vec<YahooQuoteResult>,
-}
-
-#[derive(Deserialize, Debug)]
-#[allow(non_snake_case)]
-struct YahooRoot {
-    quoteResponse: YahooQuoteResponse,
-}
-
-// ---------------------------------------------------------------------------
-// Data fetching
+// Data fetching (via yahoo_finance_api crate)
 // ---------------------------------------------------------------------------
 
 pub async fn get_stock_data(ticker: &str) -> Result<StockData, String> {
-    let url = format!(
-        "https://query2.finance.yahoo.com/v7/finance/quote?symbols={}",
-        ticker
-    );
+    let provider = yahoo::YahooConnector::new()
+        .map_err(|e| format!("Failed to create Yahoo connector: {}", e))?;
 
-    let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let res = client
-        .get(&url)
-        .send()
+    // get_latest_quotes uses the v8/chart endpoint which handles auth internally
+    let response = provider
+        .get_latest_quotes(ticker, "1d")
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Yahoo API error for {}: {}", ticker, e))?;
 
-    if !res.status().is_success() {
-        return Err(format!("HTTP {}", res.status()));
-    }
+    let meta = response
+        .metadata()
+        .map_err(|e| format!("No metadata for {}: {}", ticker, e))?;
 
-    let root: YahooRoot = res
-        .json()
-        .await
-        .map_err(|e| format!("JSON parse error: {}", e))?;
-
-    if root.quoteResponse.result.is_empty() {
-        return Err(format!("No quote data returned for {}", ticker));
-    }
-
-    let quote = &root.quoteResponse.result[0];
-
-    let prev_close = quote.regularMarketPreviousClose.unwrap_or(0.0);
-    let current = quote.regularMarketPrice.unwrap_or(0.0);
-    let day_low = quote.regularMarketDayLow.unwrap_or(0.0);
+    let prev_close = meta
+        .previous_close
+        .or(meta.chart_previous_close)
+        .unwrap_or(0.0);
+    let current = meta
+        .regular_market_price
+        .unwrap_or(0.0);
+    let day_low = meta
+        .regular_market_day_low
+        .unwrap_or(0.0);
 
     if prev_close == 0.0 || current == 0.0 || day_low == 0.0 {
         return Err(format!(
